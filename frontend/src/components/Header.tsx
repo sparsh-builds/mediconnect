@@ -43,7 +43,6 @@ const Header = () => {
         {/* Logo */}
         <Link to="/" className="flex items-center gap-2 hover:opacity-90 transition-opacity">
           <div className="w-10 h-10 rounded-lg bg-primary/10 flex items-center justify-center text-primary">
-            <Activity className="w-6 h-6" />
           </div>
           <div className="flex flex-col">
             <span className="font-bold text-lg text-foreground leading-none">MediConnect</span>

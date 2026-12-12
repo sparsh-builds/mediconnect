@@ -9,16 +9,11 @@ import { Heart, MapPin, Phone, Clock, Droplets, Navigation, Search } from "lucid
 
 interface BloodBankData {
   id: string;
-  bankInfo: {
-    name: string;
-    address: string;
-    city?: string;
-    phone: string;
-    hours: string;
-    lat?: number;
-    lng?: number;
-  };
-  bloodStock: Record<string, number>;
+  name: string;
+  location: string;
+  contact: string;
+  hours?: string;
+  stock: Record<string, number>;
   lastUpdated?: string;
 }
 
@@ -29,16 +24,21 @@ const BloodBankFinder = () => {
   const [selectedBloodType, setSelectedBloodType] = useState<string>("ALL");
 
   useEffect(() => {
-    const q = query(collection(db, "blood_banks"));
+    const q = query(collection(db, "bloodbanks"));
     const unsubscribe = onSnapshot(
       q,
       (snapshot) => {
-        const banks: BloodBankData[] = snapshot.docs.map((doc) => ({
-          id: doc.id,
-          bankInfo: doc.data().bankInfo || { name: "Unnamed Bank", address: "", phone: "", hours: "24/7" },
-          bloodStock: doc.data().bloodStock || {},
-          lastUpdated: doc.data().lastUpdated,
-        }));
+        const banks: BloodBankData[] = snapshot.docs
+          .filter((doc) => doc.data().isVerified === true)
+          .map((doc) => ({
+            id: doc.id,
+            name: doc.data().name || "Unnamed Bank",
+            location: doc.data().location || "",
+            contact: doc.data().contact || "",
+            hours: doc.data().hours || "24/7",
+            stock: doc.data().stock || {},
+            lastUpdated: doc.data().lastUpdated,
+          }));
         setBloodBanks(banks);
         setFilteredBanks(banks);
       },
@@ -56,14 +56,13 @@ const BloodBankFinder = () => {
       const term = search.toLowerCase();
       result = result.filter(
         (b) =>
-          b.bankInfo.name?.toLowerCase().includes(term) ||
-          b.bankInfo.address?.toLowerCase().includes(term) ||
-          b.bankInfo.city?.toLowerCase().includes(term)
+          b.name.toLowerCase().includes(term) ||
+          b.location.toLowerCase().includes(term)
       );
     }
 
     if (selectedBloodType !== "ALL") {
-      result = result.filter((b) => (b.bloodStock?.[selectedBloodType] || 0) > 0);
+      result = result.filter((b) => (b.stock?.[selectedBloodType] || 0) > 0);
     }
 
     setFilteredBanks(result);
@@ -76,7 +75,7 @@ const BloodBankFinder = () => {
   };
 
   const openGoogleMaps = (bank: BloodBankData) => {
-    const queryStr = `${bank.bankInfo.name} ${bank.bankInfo.address} ${bank.bankInfo.city || ""}`;
+    const queryStr = `${bank.name} ${bank.location}`;
     window.open(`https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(queryStr)}`, "_blank");
   };
 
@@ -140,15 +139,15 @@ const BloodBankFinder = () => {
                         <Heart className="w-5 h-5 text-red-600 fill-red-600" />
                       </div>
                       <div>
-                        <CardTitle className="text-lg font-bold text-gray-900">{bank.bankInfo.name}</CardTitle>
+                        <CardTitle className="text-lg font-bold text-gray-900">{bank.name}</CardTitle>
                         <div className="flex items-center space-x-4 text-xs text-gray-500 mt-1 flex-wrap">
                           <div className="flex items-center space-x-1">
                             <MapPin className="w-3.5 h-3.5" />
-                            <span>{bank.bankInfo.address || bank.bankInfo.city || "Location available on map"}</span>
+                            <span>{bank.location || "Location available on map"}</span>
                           </div>
                           <div className="flex items-center space-x-1">
                             <Clock className="w-3.5 h-3.5" />
-                            <span>{bank.bankInfo.hours || "24/7"}</span>
+                            <span>{bank.hours || "24/7"}</span>
                           </div>
                         </div>
                       </div>
@@ -160,7 +159,7 @@ const BloodBankFinder = () => {
                   <div className="mb-5">
                     <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
                       {["A+", "A-", "B+", "B-", "AB+", "AB-", "O+", "O-"].map((type) => {
-                        const units = bank.bloodStock?.[type] || 0;
+                        const units = bank.stock?.[type] || 0;
                         const isHighlighted = selectedBloodType === type;
                         return (
                           <div
@@ -181,13 +180,13 @@ const BloodBankFinder = () => {
                     <Button onClick={() => openGoogleMaps(bank)} className="flex-1 bg-red-600 hover:bg-red-700 text-white">
                       <Navigation className="w-4 h-4 mr-2" /> Get Directions
                     </Button>
-                    {bank.bankInfo.phone && (
+                    {bank.contact && (
                       <Button
                         variant="outline"
                         className="flex-1"
-                        onClick={() => (window.location.href = `tel:${bank.bankInfo.phone}`)}
+                        onClick={() => (window.location.href = `tel:${bank.contact}`)}
                       >
-                        <Phone className="w-4 h-4 mr-2 text-emerald-600" /> Call {bank.bankInfo.phone}
+                        <Phone className="w-4 h-4 mr-2 text-emerald-600" /> Call {bank.contact}
                       </Button>
                     )}
                   </div>

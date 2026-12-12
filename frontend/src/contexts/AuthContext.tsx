@@ -127,64 +127,26 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const uid = res.user.uid;
     const displayName = name || email.split("@")[0];
 
-    // 1. Create Core User Document
+    const isPatient = role === "patient";
     await setDoc(doc(db, "users", uid), {
       uid,
       email: email.trim(),
       name: displayName,
-      role,
+      role: "patient",
       createdAt: serverTimestamp(),
     });
 
-    // 2. Initialize Parent Collection Documents for RBAC Dashboard Access
-    if (role === "hospital") {
-      await setDoc(doc(db, "hospitals", uid), {
-        id: uid,
+    if (!isPatient) {
+      if (!["doctor", "hospital", "bloodbank"].includes(role)) {
+        throw new Error("This account role cannot be requested.");
+      }
+      await setDoc(doc(db, "roleRequests", uid), {
         userId: uid,
         name: displayName,
-        location: "Central Medical District",
-        contact: "+91-80-4000-1000",
-        emergencyOpen: true,
-        beds: {
-          icu: { total: 10, available: 5 },
-          oxygen: { total: 20, available: 12 },
-          general: { total: 50, available: 25 },
-        },
-        availableBeds: 42,
-        totalBeds: 80,
-        icuBeds: 5,
-        ventilatorBeds: 3,
-        updatedAt: new Date().toISOString(),
-      });
-    } else if (role === "bloodbank") {
-      const initialStock = { "A+": 10, "A-": 4, "B+": 12, "B-": 3, "AB+": 6, "AB-": 2, "O+": 15, "O-": 5 };
-      await setDoc(doc(db, "bloodbanks", uid), {
-        id: uid,
-        userId: uid,
-        name: displayName,
-        location: "Regional Blood Center",
-        contact: "+91-80-4000-5000",
-        stock: initialStock,
-        updatedAt: new Date().toISOString(),
-      });
-    } else if (role === "doctor") {
-      await setDoc(doc(db, "doctors", uid), {
-        id: uid,
-        userId: uid,
-        name: displayName.startsWith("Dr.") ? displayName : `Dr. ${displayName}`,
-        specialty: "General Medicine",
-        hospital: "City General Hospital",
-        rating: 5.0,
-        reviewsCount: 1,
-        experienceYears: 5,
-        fee: 500,
-        distanceKm: 2.5,
-        avatar: "https://images.unsplash.com/photo-1622253692010-333f2da6031d?auto=format&fit=crop&q=80&w=400",
-        slots: [
-          { time: "09:00 AM", isFull: false },
-          { time: "10:30 AM", isFull: false },
-          { time: "02:00 PM", isFull: false },
-        ],
+        email: email.trim(),
+        requestedRole: role,
+        status: "pending",
+        createdAt: serverTimestamp(),
       });
     }
 
@@ -192,11 +154,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       uid,
       email: res.user.email,
       name: displayName,
-      role,
+      role: "patient",
     };
 
     setUser(newProfile);
-    localStorage.setItem("userType", role);
+    localStorage.setItem("userType", "patient");
     localStorage.setItem("uid", uid);
     return newProfile;
   };

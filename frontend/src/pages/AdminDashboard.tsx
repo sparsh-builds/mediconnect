@@ -7,7 +7,7 @@ import { Button } from "@/components/ui/button";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Users, UserCheck, Calendar, CheckCircle2, XCircle, Loader2 } from "lucide-react";
 import { db } from "@/firebaseconfig";
-import { collection, getDocs, updateDoc, doc } from "firebase/firestore";
+import { collection, getDocs, updateDoc, doc, writeBatch, serverTimestamp } from "firebase/firestore";
 import { toast } from "sonner";
 
 interface DoctorRecord {
@@ -28,19 +28,40 @@ interface UserRecord {
   createdAt?: string;
 }
 
+interface RoleRequest {
+  id: string;
+  userId: string;
+  name: string;
+  email: string;
+  requestedRole: "doctor" | "hospital" | "bloodbank";
+  status: "pending" | "approved" | "rejected";
+}
+
+interface FacilityRecord {
+  id: string;
+  name: string;
+  isVerified?: boolean;
+}
+
 const AdminDashboard = () => {
   const [doctors, setDoctors] = useState<DoctorRecord[]>([]);
   const [users, setUsers] = useState<UserRecord[]>([]);
+  const [roleRequests, setRoleRequests] = useState<RoleRequest[]>([]);
+  const [hospitals, setHospitals] = useState<FacilityRecord[]>([]);
+  const [bloodBanks, setBloodBanks] = useState<FacilityRecord[]>([]);
   const [appointmentsCount, setAppointmentsCount] = useState<number>(0);
   const [loading, setLoading] = useState(true);
 
   const fetchData = async () => {
     setLoading(true);
     try {
-      const [docsSnap, usersSnap, apptsSnap] = await Promise.all([
+      const [docsSnap, usersSnap, apptsSnap, requestsSnap, hospitalsSnap, banksSnap] = await Promise.all([
         getDocs(collection(db, "doctors")),
         getDocs(collection(db, "users")),
         getDocs(collection(db, "appointments")),
+        getDocs(collection(db, "roleRequests")),
+        getDocs(collection(db, "hospitals")),
+        getDocs(collection(db, "bloodbanks")),
       ]);
 
       const docList: DoctorRecord[] = [];
@@ -51,6 +72,20 @@ const AdminDashboard = () => {
 
       setDoctors(docList);
       setUsers(userList);
+      setRoleRequests(requestsSnap.docs.map((request) => ({
+        id: request.id,
+        ...request.data(),
+      } as RoleRequest)));
+      setHospitals(hospitalsSnap.docs.map((facility) => ({
+        id: facility.id,
+        name: facility.data().name || "Hospital",
+        isVerified: facility.data().isVerified === true,
+      })));
+      setBloodBanks(banksSnap.docs.map((facility) => ({
+        id: facility.id,
+        name: facility.data().name || "Blood bank",
+        isVerified: facility.data().isVerified === true,
+      })));
       setAppointmentsCount(apptsSnap.size);
     } catch (err: any) {
       toast.error(err.message || "Failed to load admin data");
@@ -72,6 +107,83 @@ const AdminDashboard = () => {
       fetchData();
     } catch (err: any) {
       toast.error(err.message || "Action failed");
+    }
+  };
+
+  const approveRoleRequest = async (request: RoleRequest) => {
+    try {
+      const batch = writeBatch(db);
+      const now = serverTimestamp();
+      batch.update(doc(db, "users", request.userId), { role: request.requestedRole });
+      batch.update(doc(db, "roleRequests", request.id), {
+        status: "approved",
+        reviewedAt: now,
+      });
+
+      if (request.requestedRole === "hospital") {
+        batch.set(doc(db, "hospitals", request.userId), {
+          userId: request.userId,
+          name: request.name,
+          isVerified: false,
+          beds: {
+            icu: { total: 0, available: 0 },
+            oxygen: { total: 0, available: 0 },
+            general: { total: 0, available: 0 },
+          },
+          emergencyOpen: true,
+          updatedAt: now,
+        });
+      } else if (request.requestedRole === "bloodbank") {
+        batch.set(doc(db, "bloodbanks", request.userId), {
+          userId: request.userId,
+          name: request.name,
+          isVerified: false,
+          stock: { "A+": 0, "A-": 0, "B+": 0, "B-": 0, "AB+": 0, "AB-": 0, "O+": 0, "O-": 0 },
+          updatedAt: now,
+        });
+      } else {
+        batch.set(doc(db, "doctors", request.userId), {
+          userId: request.userId,
+          name: request.name.startsWith("Dr.") ? request.name : `Dr. ${request.name}`,
+          specialty: "General Medicine",
+          fee: 0,
+          slots: [],
+          isApproved: false,
+          updatedAt: now,
+        });
+      }
+
+      await batch.commit();
+      toast.success(`${request.requestedRole} access approved.`);
+      await fetchData();
+    } catch (err: any) {
+      toast.error(err.message || "Failed to approve role request.");
+    }
+  };
+
+  const rejectRoleRequest = async (request: RoleRequest) => {
+    try {
+      await updateDoc(doc(db, "roleRequests", request.id), {
+        status: "rejected",
+        reviewedAt: serverTimestamp(),
+      });
+      toast.success("Role request rejected.");
+      await fetchData();
+    } catch (err: any) {
+      toast.error(err.message || "Failed to reject role request.");
+    }
+  };
+
+  const toggleFacilityVerification = async (
+    collectionName: "hospitals" | "bloodbanks",
+    facility: FacilityRecord
+  ) => {
+    try {
+      await updateDoc(doc(db, collectionName, facility.id), { isVerified: !facility.isVerified });
+      toast.success(facility.isVerified ? "Facility verification revoked." : "Facility verified.");
+      await fetchData();
+    } catch (err: any) {
+      toast.error(err.message || "Failed to update facility verification.");
     }
   };
 
@@ -114,7 +226,9 @@ const AdminDashboard = () => {
             <CardContent className="p-5 flex items-center justify-between">
               <div>
                 <p className="text-xs text-muted-foreground font-medium uppercase tracking-wider">Pending Approvals</p>
-                <p className="text-2xl font-bold text-amber-500 mt-1">{pendingDoctors.length}</p>
+                <p className="text-2xl font-bold text-amber-500 mt-1">
+                  {roleRequests.filter((request) => request.status === "pending").length + pendingDoctors.length}
+                </p>
               </div>
               <UserCheck className="w-8 h-8 text-amber-500/40" />
             </CardContent>
@@ -134,6 +248,8 @@ const AdminDashboard = () => {
         <Tabs defaultValue="doctors">
           <TabsList className="mb-4">
             <TabsTrigger value="doctors">Doctor Directory ({doctors.length})</TabsTrigger>
+            <TabsTrigger value="requests">Role Requests ({roleRequests.filter((request) => request.status === "pending").length})</TabsTrigger>
+            <TabsTrigger value="facilities">Facilities ({hospitals.length + bloodBanks.length})</TabsTrigger>
             <TabsTrigger value="users">All Users ({users.length})</TabsTrigger>
           </TabsList>
 
@@ -171,6 +287,52 @@ const AdminDashboard = () => {
                         </>
                       )}
                     </Button>
+                  </CardContent>
+                </Card>
+              ))
+            )}
+          </TabsContent>
+
+          <TabsContent value="facilities" className="space-y-3">
+            {[...hospitals.map((facility) => ({ ...facility, collectionName: "hospitals" as const, type: "Hospital" })),
+              ...bloodBanks.map((facility) => ({ ...facility, collectionName: "bloodbanks" as const, type: "Blood bank" }))].map((facility) => (
+              <Card key={`${facility.collectionName}-${facility.id}`} className="border">
+                <CardContent className="p-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+                  <div>
+                    <h3 className="font-semibold text-base">{facility.name}</h3>
+                    <p className="text-xs text-muted-foreground">{facility.type}</p>
+                  </div>
+                  <Button
+                    variant={facility.isVerified ? "outline" : "default"}
+                    size="sm"
+                    onClick={() => toggleFacilityVerification(facility.collectionName, facility)}
+                  >
+                    {facility.isVerified ? "Revoke verification" : "Verify facility"}
+                  </Button>
+                </CardContent>
+              </Card>
+            ))}
+          </TabsContent>
+
+          <TabsContent value="requests" className="space-y-3">
+            {roleRequests.filter((request) => request.status === "pending").length === 0 ? (
+              <p className="text-center py-10 text-xs text-muted-foreground">No pending role requests.</p>
+            ) : (
+              roleRequests.filter((request) => request.status === "pending").map((request) => (
+                <Card key={request.id} className="border">
+                  <CardContent className="p-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+                    <div>
+                      <h3 className="font-semibold text-base">{request.name}</h3>
+                      <p className="text-xs text-muted-foreground">{request.email} · {request.requestedRole}</p>
+                    </div>
+                    <div className="flex gap-2">
+                      <Button size="sm" onClick={() => approveRoleRequest(request)}>
+                        <CheckCircle2 className="w-4 h-4 mr-1.5" /> Approve
+                      </Button>
+                      <Button size="sm" variant="outline" onClick={() => rejectRoleRequest(request)}>
+                        <XCircle className="w-4 h-4 mr-1.5" /> Reject
+                      </Button>
+                    </div>
                   </CardContent>
                 </Card>
               ))

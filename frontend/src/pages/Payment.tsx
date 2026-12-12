@@ -15,12 +15,10 @@ import {
   CheckCircle2,
   Lock,
   Loader2,
-  Zap,
 } from "lucide-react";
 import { toast } from "sonner";
 import { useAuth } from "@/contexts/AuthContext";
-import { db } from "@/firebaseconfig";
-import { collection, addDoc, doc, updateDoc, getDoc, serverTimestamp } from "firebase/firestore";
+import { createAppointmentBooking, createRazorpayOrder } from "@/services/api";
 
 declare global {
   interface Window {
@@ -58,61 +56,34 @@ const Payment = () => {
     setBookingData(JSON.parse(raw));
   }, [navigate]);
 
-  const finalizeBooking = async (paymentId: string) => {
+  const finalizeBooking = async (response: {
+    razorpay_payment_id: string;
+    razorpay_order_id: string;
+    razorpay_signature: string;
+  }) => {
     try {
-      const tokenNumber = `MC-${Math.floor(100000 + Math.random() * 900000)}`;
-
-      const appointmentPayload = {
-        tokenId: tokenNumber,
-        doctorId: bookingData.doctorId || "doc_kanika_derma",
-        doctor: bookingData.doctor,
-        specialty: bookingData.specialty,
-        hospital: bookingData.hospital,
-        consultationMode: bookingData.consultationMode,
+      const appointment = await createAppointmentBooking({
+        doctorId: bookingData.doctorId,
+        slotTime: bookingData.time,
         date: bookingData.date,
-        time: bookingData.time,
-        fee: Number(bookingData.fee) || 1000,
-        patientId: user?.uid || bookingData.patientId || "guest",
-        patientName: user?.name || bookingData.patientName || "Patient",
-        patientEmail: user?.email || bookingData.patientEmail || "patient@mediconnect.demo",
-        patientPhone: "+91-9876543210",
-        paymentStatus: "paid",
-        status: "confirmed",
-        razorpayPaymentId: paymentId,
-        createdAt: serverTimestamp(),
-      };
+        consultationMode: bookingData.consultationMode,
+        patientPhone: bookingData.patientPhone,
+        razorpayPaymentId: response.razorpay_payment_id,
+        razorpayOrderId: response.razorpay_order_id,
+        razorpaySignature: response.razorpay_signature,
+      });
 
-      // 1. Commit appointment
-      await addDoc(collection(db, "appointments"), appointmentPayload);
-
-      // 2. Lock slot on doctor profile
-      if (bookingData.doctorId) {
-        try {
-          const docRef = doc(db, "doctors", bookingData.doctorId);
-          const docSnap = await getDoc(docRef);
-          if (docSnap.exists()) {
-            const currentSlots = docSnap.data().slots || [];
-            const updatedSlots = currentSlots.map((s: any) =>
-              s.time === bookingData.time ? { ...s, isFull: true } : s
-            );
-            await updateDoc(docRef, { slots: updatedSlots });
-          }
-        } catch (e) {
-          console.log("Slot lock finished.");
-        }
-      }
-
-      sessionStorage.setItem("lastConfirmedToken", JSON.stringify(appointmentPayload));
+      sessionStorage.setItem("lastConfirmedToken", JSON.stringify(appointment));
       sessionStorage.removeItem("pendingBooking");
 
       toast.success("Payment Received & OPD Token Generated!", {
-        description: `Token ID: ${tokenNumber}`,
+        description: `Token ID: ${appointment.tokenId}`,
       });
 
       navigate("/patient-dashboard");
     } catch (err: any) {
       console.error("Booking failed:", err);
-      toast.error("Failed to record booking. Please try again.");
+      toast.error(err.message || "Failed to verify payment and record booking.");
     } finally {
       setIsProcessing(false);
     }
@@ -122,47 +93,45 @@ const Payment = () => {
     if (!bookingData) return;
     setIsProcessing(true);
 
-    const isLoaded = await loadRazorpayScript();
-    if (!isLoaded) {
-      toast.error("Failed to load Razorpay SDK. Simulating instant confirmation.");
-      await finalizeBooking(`pay_sim_${Date.now()}`);
-      return;
-    }
-
-    const feeAmount = Number(bookingData.fee) || 1000;
-    const razorpayKey = import.meta.env.VITE_RAZORPAY_KEY_ID || "rzp_test_TW4jooL98dxxpy";
-
-    const options = {
-      key: razorpayKey,
-      amount: Math.round(feeAmount * 100), // in paise
-      currency: "INR",
-      name: "MediConnect Healthcare",
-      description: `OPD Consultation: ${bookingData.doctor}`,
-      image: "/hero-doctor.png",
-      prefill: {
-        name: user?.name || bookingData.patientName || "Patient",
-        email: user?.email || bookingData.patientEmail || "patient@mediconnect.demo",
-        contact: "9876543210",
-      },
-      notes: {
-        doctorId: bookingData.doctorId,
-        slot: bookingData.time,
-      },
-      theme: {
-        color: "#0f172a",
-      },
-      handler: async (response: any) => {
-        await finalizeBooking(response.razorpay_payment_id || `pay_${Date.now()}`);
-      },
-      modal: {
-        ondismiss: () => {
-          toast.info("Payment canceled.");
-          setIsProcessing(false);
-        },
-      },
-    };
-
     try {
+      if (user?.role !== "patient") throw new Error("Sign in with a patient account to book.");
+      const key = import.meta.env.VITE_RAZORPAY_KEY_ID;
+      if (!key) throw new Error("Missing required configuration: VITE_RAZORPAY_KEY_ID");
+      const isLoaded = await loadRazorpayScript();
+      if (!isLoaded) throw new Error("Failed to load the Razorpay checkout.");
+
+      const order = await createRazorpayOrder({
+        doctorId: bookingData.doctorId,
+        slotTime: bookingData.time,
+        date: bookingData.date,
+      });
+      const options = {
+        key,
+        amount: order.amount,
+        currency: order.currency,
+        name: "MediConnect Healthcare",
+        description: `OPD Consultation: ${bookingData.doctor}`,
+        image: "/hero-doctor.png",
+        order_id: order.id,
+        prefill: {
+          name: user.name || "Patient",
+          email: user.email || "",
+          contact: bookingData.patientPhone || "",
+        },
+        theme: { color: "#0f172a" },
+        handler: async (response: {
+          razorpay_payment_id: string;
+          razorpay_order_id: string;
+          razorpay_signature: string;
+        }) => finalizeBooking(response),
+        modal: {
+          ondismiss: () => {
+            toast.info("Payment canceled.");
+            setIsProcessing(false);
+          },
+        },
+      };
+
       const rzp = new window.Razorpay(options);
       rzp.on("payment.failed", (response: any) => {
         toast.error(`Payment failed: ${response.error.description}`);
@@ -170,8 +139,8 @@ const Payment = () => {
       });
       rzp.open();
     } catch (err: any) {
-      console.warn("Direct modal failed, falling back to simulated test confirmation:", err);
-      await finalizeBooking(`pay_test_${Date.now()}`);
+      toast.error(err.message || "Could not initialize payment.");
+      setIsProcessing(false);
     }
   };
 
@@ -275,7 +244,7 @@ const Payment = () => {
                   <Lock className="w-4 h-4 text-emerald-600" /> Payment & Token Issuance
                 </CardTitle>
                 <CardDescription className="text-xs">
-                  Razorpay Live Gateway & Test Mode
+                  Secure Razorpay Checkout
                 </CardDescription>
               </CardHeader>
 
@@ -316,16 +285,6 @@ const Payment = () => {
                   )}
                 </Button>
 
-                <Button
-                  type="button"
-                  variant="outline"
-                  onClick={() => finalizeBooking(`sim_demo_${Date.now()}`)}
-                  disabled={isProcessing}
-                  className="w-full h-10 border-slate-300 text-slate-700 hover:bg-slate-100 text-xs font-semibold rounded-xl"
-                >
-                  <Zap className="w-3.5 h-3.5 text-amber-500 mr-1.5" />
-                  Instant Test Checkout (Bypass Gateway)
-                </Button>
               </CardContent>
             </Card>
           </div>

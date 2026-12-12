@@ -54,7 +54,11 @@ const Auth = () => {
     try {
       if (isSignUp) {
         const profile = await signup(email, password, role, name);
-        toast.success("Account created successfully!");
+        toast.success(
+          role === "patient"
+            ? "Account created successfully!"
+            : "Account created. Your selected role is pending admin approval."
+        );
         handleRoleRedirect(profile.role);
       } else {
         const profile = await login(email, password);

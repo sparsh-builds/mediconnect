@@ -1,108 +1,82 @@
-import { auth, db } from "@/firebaseconfig";
-import { collection, addDoc, serverTimestamp } from "firebase/firestore";
+import { auth } from "@/firebaseconfig";
 
+const projectId = import.meta.env.VITE_FIREBASE_PROJECT_ID;
+const region = import.meta.env.VITE_FIREBASE_FUNCTIONS_REGION || "asia-south1";
 const FUNCTIONS_BASE_URL =
   import.meta.env.VITE_FUNCTIONS_BASE_URL ||
-  "http://127.0.0.1:5001/bedtracker-web/asia-south1";
+  (import.meta.env.DEV
+    ? `http://127.0.0.1:5001/${projectId}/${region}`
+    : `https://${region}-${projectId}.cloudfunctions.net`);
 
-/**
- * 1. Create Official Razorpay Order via Backend
- */
-export async function createRazorpayOrder(amount: number, receipt?: string) {
-  try {
-    const res = await fetch(`${FUNCTIONS_BASE_URL}/createRazorpayOrder`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ amount, currency: "INR", receipt }),
-    });
-    if (res.ok) return await res.json();
-  } catch (err) {
-    console.warn("Cloud function order failed, falling back to client checkout mode");
-  }
-  return null;
+async function postFunction<T>(name: string, payload: Record<string, unknown>): Promise<T> {
+  const currentUser = auth.currentUser;
+  if (!currentUser) throw new Error("Please sign in before continuing.");
+
+  const idToken = await currentUser.getIdToken();
+  const response = await fetch(`${FUNCTIONS_BASE_URL}/${name}`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${idToken}`,
+    },
+    body: JSON.stringify(payload),
+  });
+  const result = await response.json();
+  if (!response.ok) throw new Error(result.error || `The ${name} request failed.`);
+  return result as T;
 }
 
-/**
- * 2. Book OPD Consultation with Lock
- */
-export async function createAppointmentBooking(payload: any) {
-  try {
-    const res = await fetch(`${FUNCTIONS_BASE_URL}/bookAppointmentWithLock`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload),
-    });
-
-    if (res.ok) {
-      const data = await res.json();
-      return data.appointment;
-    }
-  } catch (err) {
-    console.warn("Backend lock unavailable, committing directly to Firestore");
-  }
-
-  // Client-side fallback to avoid blocking patient booking
-  const tokenId = `MC-${Math.floor(100000 + Math.random() * 900000)}`;
-  const fallbackPayload = {
-    tokenId,
-    doctorId: payload.doctorId || "doc_general",
-    doctor: payload.doctorName,
-    specialty: payload.specialty,
-    hospital: payload.hospital,
-    patientId: payload.patientId || auth.currentUser?.uid || "guest",
-    patientName: payload.patientName || payload.patientEmail.split("@")[0],
-    patientEmail: payload.patientEmail,
-    patientPhone: payload.patientPhone || "+91-9876543210",
-    consultationMode: payload.consultationMode,
-    date: payload.date,
-    time: payload.slotTime,
-    fee: payload.fee,
-    paymentStatus: "paid",
-    status: "confirmed",
-    razorpayPaymentId: payload.razorpayPaymentId || `sim_${Date.now()}`,
-    createdAt: serverTimestamp(),
-  };
-
-  const docRef = await addDoc(collection(db, "appointments"), fallbackPayload);
-  return { id: docRef.id, ...fallbackPayload };
+export interface BookingPayment {
+  doctorId: string;
+  slotTime: string;
+  date: string;
+  consultationMode: string;
+  patientPhone?: string;
+  razorpayOrderId: string;
+  razorpayPaymentId: string;
+  razorpaySignature: string;
 }
 
-/**
- * 3. Update Hospital Bed Inventory
- */
+export async function analyzeMedicalReport(payload: {
+  fileBase64: string;
+  mimeType: string;
+  docTitle: string;
+  category: string;
+}) {
+  return postFunction<Record<string, unknown>>("analyzeMedicalReport", payload);
+}
+
+export async function createRazorpayOrder(booking: Pick<BookingPayment, "doctorId" | "slotTime" | "date">) {
+  return postFunction<Record<string, unknown>>("createRazorpayOrder", booking);
+}
+
+export async function createAppointmentBooking(payload: BookingPayment) {
+  const result = await postFunction<{ appointment: Record<string, unknown> }>(
+    "bookAppointmentWithLock",
+    payload
+  );
+  return result.appointment;
+}
+
 export async function updateBedInventory(payload: {
   hospitalId: string;
   bedType: "icu" | "oxygen" | "general";
   action: "admit" | "discharge";
 }) {
-  const res = await fetch(`${FUNCTIONS_BASE_URL}/updateBedInventory`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(payload),
-  });
-  if (!res.ok) {
-    const err = await res.json();
-    throw new Error(err.error || "Failed to update bed telemetry");
-  }
-  return res.json();
+  return postFunction<{ success: boolean; message: string }>("updateBedInventory", payload);
 }
 
-/**
- * 4. Deduct Blood Bank Stock
- */
+export async function updateBedCapacity(payload: {
+  hospitalId: string;
+  beds: { icu: number; oxygen: number; general: number };
+}) {
+  return postFunction<{ success: boolean; message: string }>("updateBedCapacity", payload);
+}
+
 export async function deductBloodStock(payload: {
   bloodBankId: string;
   bloodGroup: string;
   units: number;
 }) {
-  const res = await fetch(`${FUNCTIONS_BASE_URL}/deductBloodStock`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(payload),
-  });
-  if (!res.ok) {
-    const err = await res.json();
-    throw new Error(err.error || "Failed to deduct blood stock");
-  }
-  return res.json();
+  return postFunction<{ success: boolean; message: string }>("deductBloodStock", payload);
 }

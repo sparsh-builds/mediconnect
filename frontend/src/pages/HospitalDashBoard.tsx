@@ -1,6 +1,6 @@
 import { useState, useEffect } from "react";
 import { onAuthStateChanged, signOut } from "firebase/auth";
-import { doc, onSnapshot, setDoc, serverTimestamp } from "firebase/firestore";
+import { doc, onSnapshot, updateDoc, serverTimestamp } from "firebase/firestore";
 import { useNavigate } from "react-router-dom";
 import { auth, db } from "../firebaseconfig";
 import { useToast } from "@/hooks/use-toast";
@@ -10,6 +10,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { Bed, Save, LogOut, MapPin, AlertCircle, Plus, Minus, CheckCircle } from "lucide-react";
+import { updateBedCapacity, updateBedInventory } from "@/services/api";
 
 export default function HospitalDashboard() {
   const navigate = useNavigate();
@@ -25,11 +26,11 @@ export default function HospitalDashboard() {
     location: "",
     pincode: "",
     phone: "",
-    totalBeds: 0,
-    availableBeds: 0,
-    icuBeds: 0,
-    ventilatorBeds: 0,
-    privateBeds: 0,
+    beds: {
+      icu: { total: 0, available: 0 },
+      oxygen: { total: 0, available: 0 },
+      general: { total: 0, available: 0 },
+    },
     rating: 0,
     reviewsCount: 0,
     emergencyOpen: true,
@@ -39,6 +40,7 @@ export default function HospitalDashboard() {
     specialties: [] as string[],
     notes: "",
   });
+  const [capacityDraft, setCapacityDraft] = useState({ icu: 0, oxygen: 0, general: 0 });
 
   // Verify auth session and listen for real-time document updates
   useEffect(() => {
@@ -56,10 +58,18 @@ export default function HospitalDashboard() {
         hospitalRef,
         (snapshot) => {
           if (snapshot.exists()) {
-            setHospitalData((prev) => ({
-              ...prev,
-              ...snapshot.data(),
-            }));
+            const data = snapshot.data();
+            const beds = data.beds || {
+              icu: { total: 0, available: 0 },
+              oxygen: { total: 0, available: 0 },
+              general: { total: 0, available: 0 },
+            };
+            setHospitalData((prev) => ({ ...prev, ...data, beds }));
+            setCapacityDraft({
+              icu: Number(beds.icu?.total) || 0,
+              oxygen: Number(beds.oxygen?.total) || 0,
+              general: Number(beds.general?.total) || 0,
+            });
           }
           setIsLoading(false);
         },
@@ -75,12 +85,13 @@ export default function HospitalDashboard() {
     return () => unsubscribeAuth();
   }, [navigate]);
 
-  // Fast-increment helper for bed counters
-  const adjustBedCount = (field: "availableBeds" | "icuBeds" | "ventilatorBeds" | "privateBeds", delta: number) => {
-    setHospitalData((prev) => ({
-      ...prev,
-      [field]: Math.max(0, (Number(prev[field]) || 0) + delta),
-    }));
+  const adjustBedCount = async (bedType: "icu" | "oxygen" | "general", action: "admit" | "discharge") => {
+    if (!hospitalId) return;
+    try {
+      await updateBedInventory({ hospitalId, bedType, action });
+    } catch (error: any) {
+      toast({ title: "Bed update failed", description: error.message, variant: "destructive" });
+    }
   };
 
   const handleUpdate = async () => {
@@ -88,16 +99,21 @@ export default function HospitalDashboard() {
     setIsSaving(true);
 
     try {
-      const hospitalRef = doc(db, "hospitals", hospitalId);
-      await setDoc(
-        hospitalRef,
-        {
-          ...hospitalData,
-          lastUpdated: new Date().toISOString(),
-          updatedAt: serverTimestamp(),
-        },
-        { merge: true }
-      );
+      await updateBedCapacity({ hospitalId, beds: capacityDraft });
+      await updateDoc(doc(db, "hospitals", hospitalId), {
+        name: hospitalData.name,
+        location: hospitalData.location,
+        pincode: hospitalData.pincode,
+        phone: hospitalData.phone,
+        emergencyOpen: hospitalData.emergencyOpen,
+        lat: hospitalData.lat,
+        lng: hospitalData.lng,
+        waitTime: hospitalData.waitTime,
+        specialties: hospitalData.specialties,
+        notes: hospitalData.notes,
+        lastUpdated: new Date().toISOString(),
+        updatedAt: serverTimestamp(),
+      });
 
       toast({
         title: "✅ Data Saved Successfully",
@@ -142,6 +158,8 @@ export default function HospitalDashboard() {
     }));
   };
 
+  const totalBeds = Object.values(hospitalData.beds).reduce((total, beds) => total + beds.total, 0);
+
   if (isLoading) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-gray-50">
@@ -184,16 +202,16 @@ export default function HospitalDashboard() {
               <div className="p-4 rounded-xl border bg-white shadow-xs space-y-3">
                 <Label className="font-semibold text-gray-700">Available General Beds</Label>
                 <div className="flex items-center justify-between gap-2">
-                  <Button size="icon" variant="outline" onClick={() => adjustBedCount("availableBeds", -1)}>
+                  <Button size="icon" variant="outline" onClick={() => adjustBedCount("general", "admit")}>
                     <Minus className="w-4 h-4" />
                   </Button>
                   <Input
                     type="number"
                     className="text-center text-xl font-bold"
-                    value={hospitalData.availableBeds}
-                    onChange={(e) => setHospitalData({ ...hospitalData, availableBeds: parseInt(e.target.value) || 0 })}
+                    value={hospitalData.beds.general.available}
+                    readOnly
                   />
-                  <Button size="icon" variant="outline" onClick={() => adjustBedCount("availableBeds", 1)}>
+                  <Button size="icon" variant="outline" onClick={() => adjustBedCount("general", "discharge")}>
                     <Plus className="w-4 h-4" />
                   </Button>
                 </div>
@@ -203,16 +221,16 @@ export default function HospitalDashboard() {
               <div className="p-4 rounded-xl border bg-white shadow-xs space-y-3">
                 <Label className="font-semibold text-gray-700">Available ICU Beds</Label>
                 <div className="flex items-center justify-between gap-2">
-                  <Button size="icon" variant="outline" onClick={() => adjustBedCount("icuBeds", -1)}>
+                  <Button size="icon" variant="outline" onClick={() => adjustBedCount("icu", "admit")}>
                     <Minus className="w-4 h-4" />
                   </Button>
                   <Input
                     type="number"
                     className="text-center text-xl font-bold text-red-600"
-                    value={hospitalData.icuBeds}
-                    onChange={(e) => setHospitalData({ ...hospitalData, icuBeds: parseInt(e.target.value) || 0 })}
+                    value={hospitalData.beds.icu.available}
+                    readOnly
                   />
-                  <Button size="icon" variant="outline" onClick={() => adjustBedCount("icuBeds", 1)}>
+                  <Button size="icon" variant="outline" onClick={() => adjustBedCount("icu", "discharge")}>
                     <Plus className="w-4 h-4" />
                   </Button>
                 </div>
@@ -222,16 +240,16 @@ export default function HospitalDashboard() {
               <div className="p-4 rounded-xl border bg-white shadow-xs space-y-3">
                 <Label className="font-semibold text-gray-700">Ventilator Beds</Label>
                 <div className="flex items-center justify-between gap-2">
-                  <Button size="icon" variant="outline" onClick={() => adjustBedCount("ventilatorBeds", -1)}>
+                  <Button size="icon" variant="outline" onClick={() => adjustBedCount("oxygen", "admit")}>
                     <Minus className="w-4 h-4" />
                   </Button>
                   <Input
                     type="number"
                     className="text-center text-xl font-bold text-blue-600"
-                    value={hospitalData.ventilatorBeds}
-                    onChange={(e) => setHospitalData({ ...hospitalData, ventilatorBeds: parseInt(e.target.value) || 0 })}
+                    value={hospitalData.beds.oxygen.available}
+                    readOnly
                   />
-                  <Button size="icon" variant="outline" onClick={() => adjustBedCount("ventilatorBeds", 1)}>
+                  <Button size="icon" variant="outline" onClick={() => adjustBedCount("oxygen", "discharge")}>
                     <Plus className="w-4 h-4" />
                   </Button>
                 </div>
@@ -240,15 +258,35 @@ export default function HospitalDashboard() {
               {/* Total Facility Capacity */}
               <div className="p-4 rounded-xl border bg-white shadow-xs space-y-3">
                 <Label className="font-semibold text-gray-700">Total Bed Capacity</Label>
-                <Input
-                  type="number"
-                  className="text-center text-xl font-medium"
-                  value={hospitalData.totalBeds}
-                  onChange={(e) => setHospitalData({ ...hospitalData, totalBeds: parseInt(e.target.value) || 0 })}
-                />
-                <p className="text-xs text-muted-foreground text-center">Total beds registered</p>
+                <p className="text-center text-xl font-medium">{totalBeds}</p>
+                <p className="text-xs text-muted-foreground text-center">Total configured bed capacity</p>
               </div>
             </div>
+          </CardContent>
+        </Card>
+
+        <Card>
+          <CardHeader>
+            <CardTitle className="text-base">Bed Capacity Configuration</CardTitle>
+          </CardHeader>
+          <CardContent className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+            {(["general", "icu", "oxygen"] as const).map((type) => (
+              <div key={type} className="space-y-2">
+                <Label className="capitalize">{type === "oxygen" ? "Oxygen" : type} bed capacity</Label>
+                <Input
+                  type="number"
+                  min={hospitalData.beds[type].available}
+                  value={capacityDraft[type]}
+                  onChange={(event) => setCapacityDraft({
+                    ...capacityDraft,
+                    [type]: Math.max(0, Number(event.target.value) || 0),
+                  })}
+                />
+              </div>
+            ))}
+            <p className="sm:col-span-3 text-xs text-muted-foreground">
+              New facilities begin with zero beds. Capacity cannot be set below the current available count.
+            </p>
           </CardContent>
         </Card>
 

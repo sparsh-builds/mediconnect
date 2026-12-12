@@ -9,7 +9,6 @@ import {
   Clock,
   MapPin,
   Star,
-  CheckCircle2,
   Video,
   Building2,
   Lock,
@@ -20,6 +19,7 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { useAuth } from "@/contexts/AuthContext";
+import { createAppointmentBooking, createRazorpayOrder } from "@/services/api";
 
 export interface DoctorSlot {
   time: string;
@@ -67,14 +67,9 @@ export default function DoctorCard({
   const [consultationMode, setConsultationMode] = useState<"in-person" | "online">("in-person");
   const [isCheckoutOpen, setIsCheckoutOpen] = useState(false);
   const [isProcessing, setIsProcessing] = useState(false);
-  const [attachRecords, setAttachRecords] = useState(true);
 
   // Patient Booking Form
-  const [patientName, setPatientName] = useState(user?.name || "");
-  const [patientEmail, setPatientEmail] = useState(user?.email || "patient@mediconnect.demo");
-  const [patientPhone, setPatientPhone] = useState("+91-9876543210");
-
-  const isPrepaymentMandatory = consultationMode === "online" || requiresOfflinePrepay;
+  const [patientPhone, setPatientPhone] = useState("");
 
   const handleOpenBookingModal = (time: string) => {
     setSelectedSlot(time);
@@ -82,8 +77,12 @@ export default function DoctorCard({
   };
 
   const handleBookingExecution = async () => {
-    if (!patientName.trim() || !patientEmail.trim() || !patientPhone.trim()) {
-      toast.error("Please fill in all patient details.");
+    if (!selectedSlot) {
+      toast.error("Please select an available consultation slot.");
+      return;
+    }
+    if (!patientPhone.trim()) {
+      toast.error("Please provide a contact number.");
       return;
     }
 
@@ -91,109 +90,52 @@ export default function DoctorCard({
 
     const bookingPayload = {
       doctorId: id,
-      doctorName: name,
-      specialty,
-      hospital,
       slotTime: selectedSlot,
       date: "Today",
-      patientName,
-      patientEmail,
-      patientPhone,
       consultationMode: consultationMode === "online" ? "Online Video Call" : "In-Clinic Visit",
-      fee,
-      records: attachRecords
-        ? [
-            {
-              id: `rec_${Date.now()}`,
-              title: "Recent Lab Test & Medical History",
-              fileUrl: "#",
-              uploadedAt: new Date().toLocaleDateString(),
-            },
-          ]
-        : [],
     };
 
     try {
-      if (isPrepaymentMandatory) {
-        // 1. Fetch Razorpay Order from Cloud Function
-        const orderRes = await fetch(
-          "http://127.0.0.1:5001/bedtracker-web/asia-south1/createRazorpayOrder",
-          {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ amount: fee }),
+      const key = import.meta.env.VITE_RAZORPAY_KEY_ID;
+      if (!key) throw new Error("Missing required configuration: VITE_RAZORPAY_KEY_ID");
+
+      const order = await createRazorpayOrder({ doctorId: id, slotTime: selectedSlot, date: "Today" });
+      const options = {
+        key,
+        amount: order.amount,
+        currency: order.currency,
+        name: "MediConnect Healthcare",
+        description: `OPD Consultation Token - ${name}`,
+        order_id: order.id,
+        handler: async function (response: any) {
+          try {
+            const appointment = await createAppointmentBooking({
+              doctorId: id,
+              slotTime: selectedSlot,
+              date: "Today",
+              consultationMode: bookingPayload.consultationMode,
+              patientPhone,
+              razorpayPaymentId: response.razorpay_payment_id,
+              razorpayOrderId: response.razorpay_order_id,
+              razorpaySignature: response.razorpay_signature,
+            });
+            sessionStorage.setItem("lastConfirmedToken", JSON.stringify(appointment));
+            toast.success(`Booking Confirmed! Your Token: ${appointment.tokenId}`);
+            setIsCheckoutOpen(false);
+          } catch (err: any) {
+            toast.error(err.message || "Failed to finalize appointment.");
           }
-        );
+        },
+        prefill: {
+          name: user?.name || "Patient",
+          email: user?.email || "",
+          contact: patientPhone,
+        },
+        theme: { color: "#020617" },
+      };
 
-        if (!orderRes.ok) throw new Error("Could not initialize payment order.");
-        const order = await orderRes.json();
-
-        // 2. Launch Razorpay Checkout Modal
-        const options = {
-          key: "rzp_test_TW4jooL98dxxpy",
-          amount: order.amount,
-          currency: order.currency,
-          name: "MediConnect Healthcare",
-          description: `OPD Consultation Token - ${name}`,
-          order_id: order.id,
-          handler: async function (response: any) {
-            try {
-              const confirmRes = await fetch(
-                "http://127.0.0.1:5001/bedtracker-web/asia-south1/bookAppointmentWithLock",
-                {
-                  method: "POST",
-                  headers: { "Content-Type": "application/json" },
-                  body: JSON.stringify({
-                    ...bookingPayload,
-                    paymentStatus: "paid",
-                    razorpay_payment_id: response.razorpay_payment_id,
-                    razorpay_order_id: response.razorpay_order_id,
-                    razorpay_signature: response.razorpay_signature,
-                  }),
-                }
-              );
-
-              const confirmData = await confirmRes.json();
-              if (!confirmRes.ok) throw new Error(confirmData.error || "Booking recording failed.");
-
-              sessionStorage.setItem("lastConfirmedToken", JSON.stringify(confirmData.appointment));
-              toast.success(`Booking Confirmed! Your Token: ${confirmData.appointment.tokenId}`);
-              setIsCheckoutOpen(false);
-            } catch (err: any) {
-              toast.error(err.message || "Failed to finalize appointment.");
-            }
-          },
-          prefill: {
-            name: patientName,
-            email: patientEmail,
-            contact: patientPhone,
-          },
-          theme: { color: "#020617" },
-        };
-
-        const razorpayInstance = new (window as any).Razorpay(options);
-        razorpayInstance.open();
-      } else {
-        // Direct Pay-at-Desk In-Clinic Token Generation
-        const confirmRes = await fetch(
-          "http://127.0.0.1:5001/bedtracker-web/asia-south1/bookAppointmentWithLock",
-          {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              ...bookingPayload,
-              paymentStatus: "pay_at_hospital",
-            }),
-          }
-        );
-
-        const confirmData = await confirmRes.json();
-        if (!confirmRes.ok) throw new Error(confirmData.error || "Failed to record booking.");
-
-        sessionStorage.setItem("lastConfirmedToken", JSON.stringify(confirmData.appointment));
-        toast.success(`Token #${confirmData.appointment.tokenId} generated! Pay at hospital desk.`);
-        setIsCheckoutOpen(false);
-      }
+      const razorpayInstance = new (window as any).Razorpay(options);
+      razorpayInstance.open();
     } catch (err: any) {
       toast.error(err.message || "Unable to proceed with appointment.");
     } finally {
@@ -348,24 +290,6 @@ export default function DoctorCard({
               {/* Patient Details Form */}
               <div className="space-y-3">
                 <div>
-                  <Label className="text-xs font-bold text-slate-700">Patient Full Name</Label>
-                  <Input
-                    value={patientName}
-                    onChange={(e) => setPatientName(e.target.value)}
-                    className="text-xs font-bold border-2 border-slate-300 mt-1"
-                    placeholder="e.g. Rahul Sharma"
-                  />
-                </div>
-                <div>
-                  <Label className="text-xs font-bold text-slate-700">Email Address</Label>
-                  <Input
-                    value={patientEmail}
-                    onChange={(e) => setPatientEmail(e.target.value)}
-                    className="text-xs font-bold border-2 border-slate-300 mt-1"
-                    placeholder="patient@gmail.com"
-                  />
-                </div>
-                <div>
                   <Label className="text-xs font-bold text-slate-700">Contact Number</Label>
                   <Input
                     value={patientPhone}
@@ -376,27 +300,14 @@ export default function DoctorCard({
                 </div>
               </div>
 
-              {/* Attach Medical Vault Checkbox */}
-              <div className="p-3 bg-sky-50 rounded-xl border-2 border-sky-200">
-                <label className="flex items-center gap-2.5 cursor-pointer text-xs font-bold text-slate-900">
-                  <input
-                    type="checkbox"
-                    checked={attachRecords}
-                    onChange={(e) => setAttachRecords(e.target.checked)}
-                    className="h-4 w-4 rounded border-slate-400 text-sky-700"
-                  />
-                  <span>Attach Patient Medical Vault Records</span>
-                </label>
-              </div>
-
               {/* Payment Summary Box */}
               <div className="flex items-center justify-between p-3.5 bg-slate-100 rounded-xl border-2 border-slate-200 text-xs">
                 <div>
                   <span className="font-bold text-slate-600 block">Total Fee</span>
                   <span className="font-black text-slate-950 text-base">₹{fee}</span>
                 </div>
-                <Badge className={isPrepaymentMandatory ? "bg-slate-950 text-white" : "bg-emerald-600 text-white"}>
-                  {isPrepaymentMandatory ? "Online Prepayment Required" : "Pay at Hospital Desk"}
+                <Badge className="bg-slate-950 text-white">
+                  Payment Required
                 </Badge>
               </div>
 
@@ -408,12 +319,10 @@ export default function DoctorCard({
               >
                 {isProcessing ? (
                   <Loader2 className="w-4 h-4 animate-spin mr-2" />
-                ) : isPrepaymentMandatory ? (
-                  <CreditCard className="w-4 h-4 mr-2" />
                 ) : (
-                  <CheckCircle2 className="w-4 h-4 mr-2" />
+                  <CreditCard className="w-4 h-4 mr-2" />
                 )}
-                {isPrepaymentMandatory ? `Pay ₹${fee} & Confirm Token` : "Confirm Token (Pay Later)"}
+                {`Pay ₹${fee} & Confirm Token`}
               </Button>
             </div>
           </Card>

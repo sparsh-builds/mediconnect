@@ -45,14 +45,22 @@ export default function BloodBankDashboard() {
       setBankId(user.uid);
       setIsLoading(true);
 
-      const bankRef = doc(db, "blood_banks", user.uid);
+      const bankRef = doc(db, "bloodbanks", user.uid);
       const unsubscribeDoc = onSnapshot(
         bankRef,
         (snapshot) => {
           if (snapshot.exists()) {
             const data = snapshot.data();
-            if (data.bankInfo) setBankInfo(data.bankInfo);
-            if (data.bloodStock) setBloodStock((prev) => ({ ...prev, ...data.bloodStock }));
+            setBankInfo((prev) => ({
+              ...prev,
+              name: data.name || prev.name,
+              address: data.location || prev.address,
+              phone: data.contact || prev.phone,
+              hours: data.hours || prev.hours,
+              lat: data.lat ?? prev.lat,
+              lng: data.lng ?? prev.lng,
+            }));
+            if (data.stock) setBloodStock((prev) => ({ ...prev, ...data.stock }));
           }
           setIsLoading(false);
         },
@@ -80,12 +88,17 @@ export default function BloodBankDashboard() {
     setIsSaving(true);
 
     try {
-      const bankRef = doc(db, "blood_banks", bankId);
+      const bankRef = doc(db, "bloodbanks", bankId);
       await setDoc(
         bankRef,
         {
-          bankInfo,
-          bloodStock,
+          name: bankInfo.name,
+          location: bankInfo.address,
+          contact: bankInfo.phone,
+          hours: bankInfo.hours,
+          lat: bankInfo.lat,
+          lng: bankInfo.lng,
+          stock: bloodStock,
           lastUpdated: new Date().toISOString(),
           updatedAt: serverTimestamp(),
         },

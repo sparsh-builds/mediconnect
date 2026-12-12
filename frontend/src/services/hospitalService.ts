@@ -31,6 +31,7 @@ export interface Hospital {
   notes?: string;
   rating?: number;
   reviewsCount?: number;
+  isVerified: boolean;
 }
 
 export const getDistance = (lat1: number, lng1: number, lat2: number, lng2: number): number => {
@@ -63,17 +64,21 @@ export const calculateDistance = (lat1: number, lng1: number, lat2: number, lng2
 
 const normalizeHospital = (docSnap: DocumentData): Hospital => {
   const data = docSnap.data();
+  const beds = data.beds || {};
+  const bedTypes = ["icu", "oxygen", "general"];
+  const totalBeds = bedTypes.reduce((total, type) => total + (Number(beds[type]?.total) || 0), 0);
+  const availableBeds = bedTypes.reduce((total, type) => total + (Number(beds[type]?.available) || 0), 0);
   return {
     id: docSnap.id,
     name: data.name || "",
     location: data.location || "",
     pincode: data.pincode || "",
     phone: data.phone || "",
-    totalBeds: data.totalBeds || (data.beds ? (data.beds.general?.total || 0) + (data.beds.icu?.total || 0) : 0),
-    availableBeds: data.availableBeds || (data.beds ? (data.beds.general?.available || 0) + (data.beds.icu?.available || 0) : 0),
-    icuBeds: data.icuBeds || (data.beds?.icu?.available || 0),
-    ventilatorBeds: data.ventilatorBeds || (data.beds?.oxygen?.available || 0),
-    privateBeds: data.privateBeds || 0,
+    totalBeds,
+    availableBeds,
+    icuBeds: Number(beds.icu?.available) || 0,
+    ventilatorBeds: Number(beds.oxygen?.available) || 0,
+    privateBeds: 0,
     emergencyOpen: data.emergencyOpen !== undefined ? data.emergencyOpen : true,
     lat: data.lat || 0,
     lng: data.lng || 0,
@@ -83,13 +88,14 @@ const normalizeHospital = (docSnap: DocumentData): Hospital => {
     notes: data.notes || "",
     rating: data.rating || 0,
     reviewsCount: data.reviewsCount || 0,
+    isVerified: data.isVerified === true,
   };
 };
 
 export const fetchHospitals = async (): Promise<Hospital[]> => {
   try {
     const snapshot = await getDocs(collection(db, "hospitals"));
-    return snapshot.docs.map(normalizeHospital);
+    return snapshot.docs.map(normalizeHospital).filter((hospital) => hospital.isVerified);
   } catch (error) {
     console.error("Error fetching hospitals:", error);
     return [];
@@ -104,7 +110,8 @@ export const subscribeToHospitals = (callback: (data: Hospital[]) => void) => {
       (snapshot) => {
         const hospitals: Hospital[] = [];
         snapshot.forEach((docSnap) => {
-          hospitals.push(normalizeHospital(docSnap));
+          const hospital = normalizeHospital(docSnap);
+          if (hospital.isVerified) hospitals.push(hospital);
         });
         callback(hospitals);
       },

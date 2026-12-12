@@ -8,6 +8,7 @@ export const seedDatabase = async () => {
       name: "City Care Multispeciality Hospital",
       location: "Sector 14, Central District",
       contact: "+91 98765 43210",
+      isVerified: true,
       beds: {
         icu: { total: 20, available: 4 },
         oxygen: { total: 50, available: 12 },
@@ -18,6 +19,7 @@ export const seedDatabase = async () => {
       name: "Apollo Lifeline Medical Center",
       location: "Civil Lines, North Campus",
       contact: "+91 98111 22334",
+      isVerified: true,
       beds: {
         icu: { total: 15, available: 2 },
         oxygen: { total: 30, available: 8 },
@@ -36,6 +38,7 @@ export const seedDatabase = async () => {
       name: "Red Cross Central Blood Center",
       location: "Ring Road, Metro Gate 2",
       contact: "+91 99887 76655",
+      isVerified: true,
       stock: {
         "A+": 18,
         "A-": 4,

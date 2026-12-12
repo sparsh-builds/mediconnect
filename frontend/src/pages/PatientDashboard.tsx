@@ -29,6 +29,7 @@ import { db } from "@/firebaseconfig";
 import { collection, query, where, onSnapshot, getDocs } from "firebase/firestore";
 import { toast } from "sonner";
 import { Link } from "react-router-dom";
+import { analyzeMedicalReport } from "@/services/api";
 
 interface Appointment {
   id?: string;
@@ -209,22 +210,12 @@ const PatientDashboard = () => {
 
     setAnalyzingDocId(docItem.id);
     try {
-      const res = await fetch(
-        "http://127.0.0.1:5001/bedtracker-web/asia-south1/analyzeMedicalReport",
-        {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            docTitle: docItem.name,
-            category: docItem.category,
-            fileBase64: docItem.fileBase64,
-            mimeType: docItem.mimeType,
-          }),
-        }
-      );
-
-      if (!res.ok) throw new Error("AI analysis service unavailable.");
-      const data = await res.json();
+      const data = await analyzeMedicalReport({
+        docTitle: docItem.name,
+        category: docItem.category,
+        fileBase64: docItem.fileBase64,
+        mimeType: docItem.mimeType || "image/jpeg",
+      });
       setAiAnalysis(data);
     } catch (err: any) {
       toast.error(err.message || "Failed to analyze document with AI.");

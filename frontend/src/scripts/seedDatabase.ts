@@ -62,8 +62,7 @@ export async function seedProductionDatabase() {
       name: "Apollo Hospitals Sector 26",
       address: "Sector 26, Medical Enclave",
       phone: "+91-11-26825555",
-      availableBeds: 28,
-      icuBeds: 6,
+      isVerified: true,
       beds: {
         icu: { available: 6, total: 20 },
         general: { available: 18, total: 50 },
@@ -82,8 +81,9 @@ export async function seedProductionDatabase() {
     {
       id: "bank_central_01",
       name: "Rotary Central Blood Bank",
-      address: "Civil Hospital Road, Zone 1",
-      phone: "+91-9811223344",
+      location: "Civil Hospital Road, Zone 1",
+      contact: "+91-9811223344",
+      isVerified: true,
       stock: {
         "A+": 14,
         "A-": 4,

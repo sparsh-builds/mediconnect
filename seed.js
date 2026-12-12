@@ -1,19 +1,14 @@
-const { initializeApp, cert, getApps } = require("firebase-admin/app");
+const { initializeApp, getApps } = require("firebase-admin/app");
 const { getFirestore } = require("firebase-admin/firestore");
 const { getAuth } = require("firebase-admin/auth");
-const serviceAccount = require("./serviceAccountKey.json");
 
-if (getApps().length === 0) {
-  initializeApp({
-    credential: cert(serviceAccount),
-  });
-}
+if (getApps().length === 0) initializeApp();
 
 const db = getFirestore();
 const auth = getAuth();
 const now = new Date().toISOString();
-
-const DEMO_PASSWORD = "MediConnect@2026";
+const DEMO_PASSWORD = process.env.DEMO_PASSWORD;
+if (!DEMO_PASSWORD) throw new Error("Missing required configuration: DEMO_PASSWORD");
 
 const demoAccounts = [
   { email: "dr.mehta@mediconnect.demo", role: "doctor", name: "Dr. Anjali Mehta" },
@@ -171,10 +166,6 @@ function getHospitalDataList(hospitalOwnerUid) {
       contact: "+91-130-255-1000",
       phone: "+91-130-255-1000",
       emergencyOpen: true,
-      totalBeds: 180,
-      availableBeds: 46,
-      icuBeds: 6,
-      ventilatorBeds: 4,
       beds: {
         icu: { total: 20, available: 6 },
         oxygen: { total: 40, available: 16 },
@@ -182,6 +173,7 @@ function getHospitalDataList(hospitalOwnerUid) {
       },
       specialties: ["Emergency Medicine", "Cardiology", "Neurology", "Orthopedics", "Pediatrics"],
       notes: "NABH Accredited level-1 emergency trauma care facility with 24/7 in-house MRI, CT, and Blood Storage.",
+      isVerified: true,
       updatedAt: now,
       lastUpdated: now,
     },
@@ -194,10 +186,6 @@ function getHospitalDataList(hospitalOwnerUid) {
       contact: "+91-130-248-2000",
       phone: "+91-130-248-2000",
       emergencyOpen: true,
-      totalBeds: 135,
-      availableBeds: 32,
-      icuBeds: 3,
-      ventilatorBeds: 2,
       beds: {
         icu: { total: 15, available: 3 },
         oxygen: { total: 30, available: 9 },
@@ -205,6 +193,7 @@ function getHospitalDataList(hospitalOwnerUid) {
       },
       specialties: ["General Medicine", "Pulmonology", "Gastroenterology"],
       notes: "24/7 triage admitting oxygen and critical ICU transfers with zero queuing delay.",
+      isVerified: true,
       updatedAt: now,
       lastUpdated: now,
     }
@@ -220,7 +209,7 @@ function getBloodBankDataList(bloodBankOwnerUid) {
       location: "Civil Lines, Sonipat",
       contact: "+91-130-255-5000",
       stock: { "A+": 42, "A-": 8, "B+": 35, "B-": 6, "AB+": 12, "AB-": 3, "O+": 60, "O-": 14 },
-      bloodStock: { "A+": 42, "A-": 8, "B+": 35, "B-": 6, "AB+": 12, "AB-": 3, "O+": 60, "O-": 14 },
+      isVerified: true,
       updatedAt: now,
     },
     {
@@ -230,40 +219,15 @@ function getBloodBankDataList(bloodBankOwnerUid) {
       location: "Model Town, Sonipat",
       contact: "+91-130-248-5000",
       stock: { "A+": 28, "A-": 4, "B+": 30, "B-": 5, "AB+": 8, "AB-": 2, "O+": 45, "O-": 9 },
-      bloodStock: { "A+": 28, "A-": 4, "B+": 30, "B-": 5, "AB+": 8, "AB-": 2, "O+": 45, "O-": 9 },
+      isVerified: true,
       updatedAt: now,
     }
   ];
 }
 
-async function seedDemoAppointments(patientUid) {
-  const appointments = [
-    {
-      patientId: patientUid,
-      patientName: "Rahul Verma",
-      patientEmail: "patient@mediconnect.demo",
-      patientPhone: "+91-9876543210",
-      doctor: "Dr Kanika Roy",
-      specialty: "Dermatology",
-      hospital: "Apollo Hospitals Sector 26",
-      consultationMode: "In-Clinic Visit",
-      date: "Sunday, Aug 30",
-      time: "12:10 PM",
-      fee: 1000,
-      status: "confirmed",
-      paymentStatus: "paid",
-      createdAt: now,
-    }
-  ];
-
-  for (const appt of appointments) {
-    await db.collection("appointments").add(appt);
-  }
-}
-
 async function main() {
   console.log("⚡ [MediConnect] Bootstrapping Auth Accounts...");
-  const [doctorUid, hospitalUid, bloodBankUid, patientUid] = await Promise.all(
+  const [doctorUid, hospitalUid, bloodBankUid] = await Promise.all(
     demoAccounts.map(ensureAuthUser)
   );
 
@@ -278,9 +242,6 @@ async function main() {
   console.log("⚡ [MediConnect] Seeding Blood Banks...");
   const bloodBanks = getBloodBankDataList(bloodBankUid);
   await Promise.all(bloodBanks.map((b) => db.collection("bloodbanks").doc(b.id).set(b, { merge: true })));
-
-  console.log("⚡ [MediConnect] Seeding Demo Appointments...");
-  await seedDemoAppointments(patientUid);
 
   console.log("\n✅ [MediConnect] Database Seeding Finished Successfully.");
   console.log("==========================================================");
